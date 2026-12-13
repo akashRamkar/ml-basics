@@ -7,7 +7,9 @@ authors = [
     { name = "akashramkar", email = "akashrramkar2001@gmail.com" }
 ]
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "numpy>=2.5.5",
+]
 
 [project.scripts]
 ml = "ml:main"
