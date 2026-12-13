@@ -70,7 +70,7 @@ STARTING_KNOB_SIZE = 0.1   # how big the random starting knobs are
 
 # --- Training ---
 LEARNING_RATE = 1.0    # how big each downhill step is
-EPOCHS = 100           # how many times the robot reads the sentence
+EPOCHS = 300           # how many times the robot reads the sentence
 CLIP_LIMIT = 5.0       # seat belt: no single gradient can be bigger
 TRAINING_PRINTS = 6    # how many progress lines to print while training
 
