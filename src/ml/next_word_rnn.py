@@ -1,12 +1,12 @@
 """
 =====================================================================
    TEDDY THE WORD-GUESSING ROBOT
-   A tiny neural network that learns to guess the next word in:
-
-        "A cute soft teddy bear is reading."
+   A tiny neural network (an RNN) that learns to guess the next word
+   of a sentence.
 
    Written so that a 10-year-old can follow along.
-   Only needs NumPy.   Run it with:   python next_word_rnn.py
+   Only needs NumPy.   Run it with:
+       uv run python src/ml/next_word_rnn.py
 =====================================================================
 
 THE BIG IDEA (read this first!)
@@ -19,6 +19,12 @@ knobs are set just right and it guesses every word correctly.
 
 That is ALL machine learning is:
     guess  ->  check how wrong  ->  fix knobs a tiny bit  ->  repeat
+
+HOW TO PLAY WITH IT
+-------------------
+Every setting you might want to change lives in the SETTINGS block
+right below. Change one thing, run the file, compare. Nothing else in
+the file needs editing: all the printouts adapt to your settings.
 
 CONCEPTS IN THIS FILE (in the order you will meet them)
 -------------------------------------------------------
@@ -45,7 +51,40 @@ CONCEPTS IN THIS FILE (in the order you will meet them)
  Step 16  Overfitting        - memorising instead of understanding
 """
 
+import re
+
 import numpy as np
+
+
+# =====================================================================
+# SETTINGS  -  the knobs YOU can turn. Change these, run, compare!
+# =====================================================================
+# --- The data ---
+SENTENCE = ("A cute soft teddy bear is reading a fiction book in the "
+            "library while a cat is sleeping on the sofa.")
+
+# --- The robot's brain ---
+SEED = 59              # any whole number; same seed = same results
+MEMORY_SIZE = 16       # how many numbers fit in the memory notebook
+STARTING_KNOB_SIZE = 0.1   # how big the random starting knobs are
+
+# --- Training ---
+LEARNING_RATE = 1.0    # how big each downhill step is
+EPOCHS = 100           # how many times the robot reads the sentence
+CLIP_LIMIT = 5.0       # seat belt: no single gradient can be bigger
+TRAINING_PRINTS = 6    # how many progress lines to print while training
+
+# --- Writing on its own (generation) ---
+START_WORD = None      # first word for generation; None = the sentence's first word
+DICE_TEMPERATURES = [1.0, 5.0]   # temperatures to try when rolling dice
+MAX_WORDS = None       # stop after this many words; None = twice the sentence length
+
+# --- Printout ---
+TOP_GUESSES_TO_SHOW = 5    # how many guesses to show in "a peek inside"
+PEEK_WORDS = 4             # how many words the robot reads before the peek
+NOTEBOOK_NUMBERS_TO_SHOW = 6
+
+END_OF_SENTENCE = {".", "!", "?"}   # tokens that end a sentence
 
 
 # ---------------------------------------------------------------------
@@ -57,10 +96,16 @@ def title(text):
     print("=" * 64)
 
 
-def bar(probability, width=30):
-    """Draw a probability (0 to 1) as a bar of blocks, like a chart."""
-    filled = int(round(probability * width))
+def bar(fraction, width=30):
+    """Draw a number between 0 and 1 as a bar of blocks, like a chart."""
+    fraction = min(max(fraction, 0.0), 1.0)
+    filled = int(round(fraction * width))
     return "#" * filled + "." * (width - filled)
+
+
+def short(numbers, how_many=NOTEBOOK_NUMBERS_TO_SHOW):
+    """The first few numbers of a list, rounded (and without ugly -0.0)."""
+    return np.round(numbers[:how_many], 2) + 0.0
 
 
 # =====================================================================
@@ -69,12 +114,12 @@ def bar(probability, width=30):
 # The robot's knobs start in random positions (like shaking a box of
 # dice). A "seed" makes the dice land the same way every time we run
 # the program, so you always see the same results as your friend.
-# Change 42 to another number and the start will be different.
+# Change SEED in the settings and the start will be different.
 # =====================================================================
-np.random.seed(42)
+dice = np.random.default_rng(SEED)
 
 title("STEP 1: RANDOM SEED - same dice rolls every time")
-print("  Seed = 42, so your results will match this printout exactly.")
+print(f"  Seed = {SEED}, so every run of this file gives the same results.")
 
 
 # =====================================================================
@@ -82,18 +127,20 @@ print("  Seed = 42, so your results will match this printout exactly.")
 # ---------------------------------------------------------------------
 # A computer sees a sentence as one long string of letters. We cut it
 # into pieces called TOKENS, like snapping a LEGO model into bricks.
-# Here every word is a token, and the full stop "." is a token too,
+# Here every word is a token, and punctuation like "." is a token too,
 # so the robot can learn when a sentence ENDS.
 # =====================================================================
-sentence = "A cute soft teddy bear is reading."
+def tokenize(text):
+    # words (letters and apostrophes)  OR  a single punctuation mark
+    return re.findall(r"[a-z']+|[.,!?;:]", text.lower())
 
-tokens = sentence.lower()           # "a cute soft teddy bear is reading."
-tokens = tokens.replace(".", " .")  # put a space before "." so it splits off
-tokens = tokens.split()             # cut at every space
+
+tokens = tokenize(SENTENCE)
 
 title("STEP 2: TOKENIZATION - cut the sentence into word bricks")
-print(f"  Sentence : {sentence}")
+print(f"  Sentence : {SENTENCE}")
 print(f"  Tokens   : {tokens}")
+print(f"  That is {len(tokens)} tokens.")
 
 
 # =====================================================================
@@ -103,39 +150,40 @@ print(f"  Tokens   : {tokens}")
 # Each word gets a number, like seat numbers in a classroom.
 # The robot can ONLY ever say words that are in this list.
 # =====================================================================
-vocab = list(dict.fromkeys(tokens))                  # unique words, same order
+vocab = list(dict.fromkeys(tokens))          # unique words, same order
 word_to_number = {word: i for i, word in enumerate(vocab)}
-number_to_word = {i: word for word, i in word_to_number.items()}
-VOCAB_SIZE = len(vocab)                              # 8 words
+number_to_word = {i: word for i, word in enumerate(vocab)}
+VOCAB_SIZE = len(vocab)
 
 title("STEP 3: VOCABULARY - every word gets a seat number")
 for word, number in word_to_number.items():
-    print(f"  seat {number}  ->  {word!r}")
+    print(f"  seat {number:2}  ->  {word!r}")
+print(f"  The robot knows {VOCAB_SIZE} different words.")
 
 
 # =====================================================================
 # STEP 4: ONE-HOT ENCODING  (turning a word into numbers)
 # ---------------------------------------------------------------------
 # Computers only understand numbers, not words.
-# Picture a row of 8 light switches, one for each word in the
+# Picture a row of light switches, one for each word in the
 # vocabulary. To show a word, we switch ON only that word's light and
 # keep every other light OFF.
 #
-#     'teddy'  ->  [0 0 0 1 0 0 0 0]     (light number 3 is on)
+#     'cute'  ->  [0 1 0 0 0 ...]     (light number 1 is on)
 #
 # It is called "one-hot" because exactly ONE light is "hot" (on).
 # Note: this is just a name tag. It does not tell the robot that
 # "teddy" and "bear" go together. The robot has to LEARN that.
 # =====================================================================
 def one_hot(word):
-    lights = np.zeros(VOCAB_SIZE)          # all 8 lights OFF
+    lights = np.zeros(VOCAB_SIZE)          # all lights OFF
     lights[word_to_number[word]] = 1.0     # switch ON this word's light
     return lights
 
 
 title("STEP 4: ONE-HOT ENCODING - a row of light switches")
-for word in ["a", "teddy", "bear", "."]:
-    print(f"  {word!r:9} -> {one_hot(word).astype(int)}")
+for word in vocab[:4]:
+    print(f"  {word!r:10} -> {one_hot(word).astype(int)}")
 
 
 # =====================================================================
@@ -158,26 +206,32 @@ for word in ["a", "teddy", "bear", "."]:
 # LEARNING = finding good positions for all these knobs.
 # At the start they are random, so the robot only guesses.
 #
-# Our robot's brain has three sets of knobs:
-#   W_word    : looks at the CURRENT word          (input  -> memory)
-#   W_memory  : looks at what it REMEMBERS so far  (memory -> memory)
-#   W_guess   : turns memory into a guess          (memory -> scores)
+# Our robot's brain has three sets of knobs, plus two sets of nudges.
+# We keep them all together in one dictionary called `brain`:
+#   W_word      : looks at the CURRENT word          (input  -> memory)
+#   W_memory    : looks at what it REMEMBERS so far  (memory -> memory)
+#   W_guess     : turns memory into a guess          (memory -> scores)
+#   bias_memory : nudges for the memory neurons
+#   bias_guess  : nudges for the guess neurons
 # =====================================================================
-MEMORY_SIZE = 16     # how many numbers the robot's memory notebook holds
+def random_knobs(rows, cols):
+    return dice.standard_normal((rows, cols)) * STARTING_KNOB_SIZE
 
-W_word   = np.random.randn(MEMORY_SIZE, VOCAB_SIZE)  * 0.1
-W_memory = np.random.randn(MEMORY_SIZE, MEMORY_SIZE) * 0.1
-W_guess  = np.random.randn(VOCAB_SIZE, MEMORY_SIZE)  * 0.1
-bias_memory = np.zeros(MEMORY_SIZE)
-bias_guess  = np.zeros(VOCAB_SIZE)
 
-total_knobs = (W_word.size + W_memory.size + W_guess.size
-               + bias_memory.size + bias_guess.size)
+brain = {
+    "W_word":      random_knobs(MEMORY_SIZE, VOCAB_SIZE),
+    "W_memory":    random_knobs(MEMORY_SIZE, MEMORY_SIZE),
+    "W_guess":     random_knobs(VOCAB_SIZE, MEMORY_SIZE),
+    "bias_memory": np.zeros(MEMORY_SIZE),
+    "bias_guess":  np.zeros(VOCAB_SIZE),
+}
 
 title("STEP 5: NEURONS, WEIGHTS & BIAS - the robot's knobs")
+for name, knobs in brain.items():
+    print(f"  {name:12} shape {str(knobs.shape):10} -> {knobs.size:4} knobs")
+total_knobs = sum(knobs.size for knobs in brain.values())
 print(f"  The robot's brain has {total_knobs} knobs, all set randomly.")
-print(f"  (Big AI models like ChatGPT have BILLIONS of these knobs!)")
-print(f"  First 5 knobs in W_word: {np.round(W_word[0, :5], 3)}")
+print("  (Big AI models like ChatGPT have BILLIONS of these knobs!)")
 
 
 # =====================================================================
@@ -205,8 +259,8 @@ for x in [-100, -2, -1, 0, 1, 2, 100]:
 # When YOU read "A cute soft teddy ...", you remember the earlier words
 # while reading the new one. The robot needs that too!
 #
-# The HIDDEN STATE is a notebook of 16 numbers. After every word, the
-# robot rewrites its notebook by mixing:
+# The HIDDEN STATE is a notebook of MEMORY_SIZE numbers. After every
+# word, the robot rewrites its notebook by mixing:
 #     (a) the NEW word it just read, and
 #     (b) what was ALREADY written in the notebook.
 #
@@ -217,16 +271,22 @@ for x in [-100, -2, -1, 0, 1, 2, 100]:
 # from word to word is called a RECURRENT Neural Network (RNN):
 # "recurrent" means "comes back again".
 # =====================================================================
-def update_memory(word, old_notebook):
-    return np.tanh(W_word @ one_hot(word)
-                   + W_memory @ old_notebook
-                   + bias_memory)
+def blank_notebook():
+    return np.zeros(MEMORY_SIZE)
+
+
+def update_memory(brain, word, old_notebook):
+    return np.tanh(brain["W_word"] @ one_hot(word)
+                   + brain["W_memory"] @ old_notebook
+                   + brain["bias_memory"])
 
 
 title("STEP 7: HIDDEN STATE - the robot's memory notebook")
-blank = np.zeros(MEMORY_SIZE)
-print(f"  blank notebook        : {blank[:6]} ... (16 numbers)")
-print(f"  after reading 'a'     : {np.round(update_memory('a', blank)[:6], 2) + 0.0} ...")
+first_word = tokens[0]
+print(f"  blank notebook          : {short(blank_notebook())} "
+      f"... ({MEMORY_SIZE} numbers)")
+print(f"  after reading {first_word!r:9} : "
+      f"{short(update_memory(brain, first_word, blank_notebook()))} ...")
 print("  (Random knobs for now, so these notes don't mean anything yet.)")
 
 
@@ -246,11 +306,20 @@ print("  (Random knobs for now, so these notes don't mean anything yet.)")
 #   2. divide by the total -> now everything adds up to 1 (= 100%)
 # =====================================================================
 def softmax(scores, temperature=1.0):
+    if temperature <= 0:
+        raise ValueError("temperature must be bigger than 0 "
+                         "(for 'always pick the favourite', use greedy mode)")
     scores = scores / temperature          # see STEP 9
     scores = scores - np.max(scores)       # safety trick: avoids huge numbers,
                                            # does not change the answer
     positive = np.exp(scores)
     return positive / positive.sum()
+
+
+def guess_chances(brain, notebook, temperature=1.0):
+    """Turn the notebook into a chance for every word in the vocabulary."""
+    scores = brain["W_guess"] @ notebook + brain["bias_guess"]
+    return softmax(scores, temperature)
 
 
 title("STEP 8: SOFTMAX - share 100% among the words")
@@ -274,9 +343,8 @@ print(f"  Total = {demo_chances.sum()*100:.0f}%")
 # =====================================================================
 title("STEP 9: TEMPERATURE - same scores, different moods")
 for temp in [0.5, 1.0, 3.0]:
-    chances = softmax(demo_scores, temperature=temp)
     print(f"  temperature {temp}:")
-    for w, p in zip(demo_words, chances):
+    for w, p in zip(demo_words, softmax(demo_scores, temperature=temp)):
         print(f"     {w:5} {p*100:5.1f}%  {bar(p)}")
 
 
@@ -287,41 +355,44 @@ for temp in [0.5, 1.0, 3.0]:
 #
 #   word -> one-hot lights -> memory notebook -> scores -> softmax -> chances
 #
-# We read the whole sentence one word at a time, keeping the notebook
-# so we can use it later when learning.
+# We read the whole sentence one word at a time, and keep everything
+# we computed along the way, because learning (STEP 12) needs it.
+#
+# notebooks[-1] is the blank notebook from BEFORE the first word, so
+# notebooks[t - 1] always means "the notebook before word t".
 # =====================================================================
-inputs  = tokens[:-1]   # what the robot reads:   a, cute, soft, ..., reading
-targets = tokens[1:]    # what should come next:  cute, soft, teddy, ..., .
-#   a -> cute,  cute -> soft,  soft -> teddy, ... reading -> .
+inputs = tokens[:-1]    # what the robot reads:   every word except the last
+targets = tokens[1:]    # what should come next:  every word except the first
+# e.g.  'a' -> 'cute',  'cute' -> 'soft',  'soft' -> 'teddy', ...
 
 
-def forward(words):
+def forward(brain, words):
     lights, notebooks, chances = {}, {}, {}
-    notebooks[-1] = np.zeros(MEMORY_SIZE)       # blank notebook at the start
+    notebooks[-1] = blank_notebook()
     for t, word in enumerate(words):
         lights[t] = one_hot(word)
-        notebooks[t] = update_memory(word, notebooks[t - 1])
-        scores = W_guess @ notebooks[t] + bias_guess
-        chances[t] = softmax(scores)
+        notebooks[t] = update_memory(brain, word, notebooks[t - 1])
+        chances[t] = guess_chances(brain, notebooks[t])
     return lights, notebooks, chances
 
 
-def show_guesses(heading):
+def show_guesses(brain, heading):
     title(heading)
-    _, _, chances = forward(inputs)
+    _, _, chances = forward(brain, inputs)
     correct = 0
     for t, (word, answer) in enumerate(zip(inputs, targets)):
-        guess = number_to_word[int(np.argmax(chances[t]))]  # highest chance
-        ok = guess == answer
-        correct += ok
-        print(f"  after {word!r:10} guess {guess!r:10} "
+        guess = number_to_word[int(np.argmax(chances[t]))]   # highest chance
+        is_right = guess == answer
+        correct += is_right
+        print(f"  after {word!r:11} guess {guess!r:11} "
               f"{chances[t].max()*100:5.1f}%  "
-              f"(answer {answer!r}) {'RIGHT' if ok else 'wrong'}")
+              f"(answer {answer!r}) {'RIGHT' if is_right else 'wrong'}")
     print(f"  Score: {correct} out of {len(inputs)} right")
 
 
-show_guesses("STEP 10: FORWARD PASS - guesses BEFORE learning (random knobs)")
-print("  With 8 words, a random guess is right about 1 in 8 times (12.5%).")
+show_guesses(brain, "STEP 10: FORWARD PASS - guesses BEFORE learning (random knobs)")
+print(f"  With {VOCAB_SIZE} words, a random guess is right about "
+      f"1 in {VOCAB_SIZE} times ({100 / VOCAB_SIZE:.1f}%).")
 
 
 # =====================================================================
@@ -339,19 +410,26 @@ print("  With 8 words, a random guess is right about 1 in 8 times (12.5%).")
 #     loss = -log(chance given to the correct word)
 #
 # Think of it as "how SURPRISED was the robot by the right answer?"
+#
+# We take the AVERAGE surprise per word. That way a long sentence and
+# a short sentence give losses of the same size, so the same
+# LEARNING_RATE works for both.
+# A robot that guesses completely at random scores about log(VOCAB_SIZE).
 # =====================================================================
-def compute_loss(chances):
-    return -sum(np.log(chances[t][word_to_number[targets[t]]])
-                for t in range(len(targets)))
+def compute_loss(chances, targets):
+    total_surprise = -sum(np.log(chances[t][word_to_number[answer]])
+                          for t, answer in enumerate(targets))
+    return total_surprise / len(targets)
 
 
 title("STEP 11: LOSS - how surprised is the robot by the right answer?")
-for p in [1.0, 0.5, 0.125, 0.01]:
-    print(f"  correct word got {p*100:5.1f}%  ->  loss {abs(np.log(p)):.2f}")
+for p in [1.0, 0.5, 1 / VOCAB_SIZE, 0.01]:
+    print(f"  correct word got {p*100:5.1f}%  ->  loss {-np.log(p) + 0.0:.2f}")
+print(f"  Random guessing ({VOCAB_SIZE} words) scores about {np.log(VOCAB_SIZE):.2f}.")
 
 
 # =====================================================================
-# STEP 12 & 13: BACKPROPAGATION + GRADIENT DESCENT  (learning!)
+# STEP 12: BACKPROPAGATION  (the blame game)
 # ---------------------------------------------------------------------
 # BACKPROPAGATION is a blame game played backwards. Starting from the
 # mistake, we walk BACKWARD through the brain and ask every knob:
@@ -360,75 +438,84 @@ for p in [1.0, 0.5, 0.125, 0.01]:
 # That answer is called the knob's GRADIENT (think of a slope).
 # Because the notebook was passed from word to word, the blame also
 # flows backward through time: "backpropagation through time".
-#
-# GRADIENT DESCENT: imagine standing blindfolded on a hill. The loss
-# is your height and you want to reach the valley (lowest loss). You
-# feel which way the ground slopes and take a small step DOWNHILL.
-# Repeat many times and you reach the bottom.
-#
-#   * LEARNING RATE = how big each step is.
-#       Too big   -> you jump over the valley and bounce around.
-#       Too small -> it takes forever.
-#   * EPOCH = reading the whole sentence once. We do 500 epochs.
-#   * GRADIENT CLIPPING = a seat belt. If a step would be huge, we
-#     cap it so the robot never jumps wildly.
 # =====================================================================
-LEARNING_RATE = 0.1
-EPOCHS = 500
-
-title("STEP 12 & 13: TRAINING - guess, check, fix knobs, repeat")
-for epoch in range(1, EPOCHS + 1):
-
-    # ---- 1. Forward pass: read the sentence and guess ----
-    lights, notebooks, chances = forward(inputs)
-
-    # ---- 2. Loss: how wrong were we? ----
-    loss = compute_loss(chances)
-
-    # ---- 3. Backpropagation: find each knob's gradient ----
-    # Start every knob's "blame" at zero.
-    grad_W_word   = np.zeros_like(W_word)
-    grad_W_memory = np.zeros_like(W_memory)
-    grad_W_guess  = np.zeros_like(W_guess)
-    grad_b_memory = np.zeros_like(bias_memory)
-    grad_b_guess  = np.zeros_like(bias_guess)
-    blame_from_future = np.zeros(MEMORY_SIZE)
+def backward(brain, targets, lights, notebooks, chances):
+    # Every knob's "blame" starts at zero.
+    grads = {name: np.zeros_like(knobs) for name, knobs in brain.items()}
+    blame_from_future = blank_notebook()
 
     # Walk BACKWARD: last word first.
-    for t in reversed(range(len(inputs))):
+    for t in reversed(range(len(targets))):
         # How wrong were the chances? (softmax + loss together give this
-        # simple rule: chances minus 1 for the correct word)
+        # simple rule: chances, minus 1 for the correct word.
+        # We divide by the number of words because the loss is an average.)
         score_blame = chances[t].copy()
         score_blame[word_to_number[targets[t]]] -= 1
+        score_blame /= len(targets)
 
         # Blame for the "guess" knobs
-        grad_W_guess += np.outer(score_blame, notebooks[t])
-        grad_b_guess += score_blame
+        grads["W_guess"] += np.outer(score_blame, notebooks[t])
+        grads["bias_guess"] += score_blame
 
         # Blame flowing into the notebook: from this word's guess AND
         # from later words that used this notebook
-        notebook_blame = W_guess.T @ score_blame + blame_from_future
+        notebook_blame = brain["W_guess"].T @ score_blame + blame_from_future
 
         # Undo the tanh squeeze (its slope is 1 - output^2)
         before_squeeze = (1 - notebooks[t] ** 2) * notebook_blame
 
         # Blame for the "word" and "memory" knobs
-        grad_b_memory += before_squeeze
-        grad_W_word   += np.outer(before_squeeze, lights[t])
-        grad_W_memory += np.outer(before_squeeze, notebooks[t - 1])
+        grads["bias_memory"] += before_squeeze
+        grads["W_word"] += np.outer(before_squeeze, lights[t])
+        grads["W_memory"] += np.outer(before_squeeze, notebooks[t - 1])
 
         # Pass the blame back to the previous word's notebook
-        blame_from_future = W_memory.T @ before_squeeze
+        blame_from_future = brain["W_memory"].T @ before_squeeze
 
-    # ---- 4. Gradient descent: step downhill ----
-    for knob, grad in [(W_word, grad_W_word), (W_memory, grad_W_memory),
-                       (W_guess, grad_W_guess), (bias_memory, grad_b_memory),
-                       (bias_guess, grad_b_guess)]:
-        np.clip(grad, -5, 5, out=grad)     # seat belt (gradient clipping)
-        knob -= LEARNING_RATE * grad       # minus = go DOWNHILL
+    return grads
 
-    if epoch in (1, 10, 50, 100, 200, 500):
-        print(f"  epoch {epoch:3d}   loss = {loss:7.4f}   {bar(min(loss / 15, 1))}")
+
+# =====================================================================
+# STEP 13: GRADIENT DESCENT  (walking downhill)
+# ---------------------------------------------------------------------
+# Imagine standing blindfolded on a hill. The loss is your height and
+# you want to reach the valley (lowest loss). You feel which way the
+# ground slopes and take a small step DOWNHILL. Repeat many times and
+# you reach the bottom.
+#
+#   * LEARNING_RATE = how big each step is.
+#       Too big   -> you jump over the valley and bounce around.
+#       Too small -> it takes forever.
+#   * EPOCH = reading the whole sentence once.
+#   * GRADIENT CLIPPING = a seat belt. If a step would be huge, we
+#     cap it at CLIP_LIMIT so the robot never jumps wildly.
+# =====================================================================
+def step_downhill(brain, grads):
+    for name in brain:
+        np.clip(grads[name], -CLIP_LIMIT, CLIP_LIMIT, out=grads[name])  # seat belt
+        brain[name] -= LEARNING_RATE * grads[name]    # minus = go DOWNHILL
+
+
+def epochs_to_print():
+    """Spread the progress lines out, with more near the start
+    (where the loss drops fastest)."""
+    spread = np.geomspace(1, EPOCHS, num=max(TRAINING_PRINTS, 1))
+    return set(np.round(spread).astype(int))
+
+
+title("STEP 12 & 13: TRAINING - guess, check, fix knobs, repeat")
+print_at = epochs_to_print()
+first_loss = None
+for epoch in range(1, EPOCHS + 1):
+    lights, notebooks, chances = forward(brain, inputs)          # 1. guess
+    loss = compute_loss(chances, targets)                        # 2. how wrong?
+    grads = backward(brain, targets, lights, notebooks, chances)  # 3. blame
+    step_downhill(brain, grads)                                  # 4. fix knobs
+
+    first_loss = first_loss or loss
+    if epoch in print_at:
+        print(f"  epoch {epoch:{len(str(EPOCHS))}d}   loss = {loss:8.4f}   "
+              f"{bar(loss / first_loss)}")
 
 print("  The bar shrinking means the robot is making fewer mistakes!")
 
@@ -439,20 +526,21 @@ print("  The bar shrinking means the robot is making fewer mistakes!")
 # Training is over and the knobs are frozen. Using a trained model to
 # make guesses is called INFERENCE. Same forward pass, no more learning.
 # =====================================================================
-show_guesses("STEP 14: INFERENCE - guesses AFTER learning")
-
+show_guesses(brain, "STEP 14: INFERENCE - guesses AFTER learning")
 
 # Let's look inside the robot's head for one guess
-title("A PEEK INSIDE: after reading 'a cute soft teddy', what's next?")
-_, notebooks, chances = forward(["a", "cute", "soft", "teddy"])
-last = chances[3]
-for i in np.argsort(last)[::-1]:          # biggest chance first
-    print(f"  {number_to_word[i]!r:10} {last[i]*100:6.2f}%  {bar(last[i])}")
+peek = inputs[:PEEK_WORDS]
+title(f"A PEEK INSIDE: after reading '{' '.join(peek)}', what's next?")
+_, _, chances = forward(brain, peek)
+last = chances[len(peek) - 1]
+for i in np.argsort(last)[::-1][:TOP_GUESSES_TO_SHOW]:     # biggest chance first
+    print(f"  {number_to_word[i]!r:11} {last[i]*100:6.2f}%  {bar(last[i])}")
 
-title("THE MEMORY NOTEBOOK (first 6 of its 16 numbers) after each word")
-_, notebooks, _ = forward(inputs)
+title(f"THE MEMORY NOTEBOOK (first {NOTEBOOK_NUMBERS_TO_SHOW} of its "
+      f"{MEMORY_SIZE} numbers) after each word")
+_, notebooks, _ = forward(brain, inputs)
 for t, word in enumerate(inputs):
-    print(f"  after {word!r:10} notebook = {np.round(notebooks[t][:6], 2) + 0.0}")
+    print(f"  after {word!r:11} notebook = {short(notebooks[t])}")
 print("  Every word changes the notebook. That is the robot remembering!")
 
 
@@ -461,35 +549,41 @@ print("  Every word changes the notebook. That is the robot remembering!")
 # ---------------------------------------------------------------------
 # Give the robot just the first word. It guesses the next word, then
 # we feed that guess back in as its new input, again and again, until
-# it says "." This is exactly how chatbots write: one token at a time.
+# it ends the sentence. This is exactly how chatbots write: one token
+# at a time.
 #
 # Two ways to pick a word:
 #   * GREEDY: always pick the word with the highest chance.
 #   * DICE (sampling): roll a weighted dice using the chances, so the
 #     answer can be different each time. Temperature changes the dice.
 # =====================================================================
-def generate(first_word, mode="greedy", temperature=1.0, max_words=12):
-    notebook = np.zeros(MEMORY_SIZE)
-    word, story = first_word, [first_word]
+def generate(brain, start_word, mode="greedy", temperature=1.0, max_words=None):
+    max_words = max_words or MAX_WORDS or 2 * len(tokens)
+    notebook = blank_notebook()
+    word, story = start_word, [start_word]
     for _ in range(max_words):
-        notebook = update_memory(word, notebook)
-        chances = softmax(W_guess @ notebook + bias_guess, temperature)
+        notebook = update_memory(brain, word, notebook)
+        chances = guess_chances(brain, notebook, temperature)
         if mode == "greedy":
-            word = number_to_word[int(np.argmax(chances))]
+            number = int(np.argmax(chances))
         else:
-            word = number_to_word[int(np.random.choice(VOCAB_SIZE, p=chances))]
+            number = int(dice.choice(VOCAB_SIZE, p=chances))
+        word = number_to_word[number]
         story.append(word)
-        if word == ".":
+        if word in END_OF_SENTENCE:
             break
     return " ".join(story)
 
 
+start = START_WORD or tokens[0]
+
 title("STEP 15: GENERATION - the robot writes on its own")
-print(f"  greedy,               start 'a' : {generate('a')}")
-for temp in [1.0, 5.0]:
-    print(f"  dice, temperature {temp}, start 'a' : "
-          f"{generate('a', mode='dice', temperature=temp)}")
-print("  At temperature 5 the robot gets so adventurous it skips words!")
+print(f"  greedy, start {start!r}:")
+print(f"     {generate(brain, start)}")
+for temp in DICE_TEMPERATURES:
+    print(f"  dice, temperature {temp}, start {start!r}:")
+    print(f"     {generate(brain, start, mode='dice', temperature=temp)}")
+print("  The hotter the temperature, the more surprising the words get!")
 
 
 # =====================================================================
@@ -503,22 +597,23 @@ print("  At temperature 5 the robot gets so adventurous it skips words!")
 # Real models avoid it by reading huge amounts of different text.
 # =====================================================================
 title("STEP 16: OVERFITTING - the robot only knows ONE sentence")
-print(f"  starting from 'bear' : {generate('bear')}")
-print(f"  starting from 'is'   : {generate('is')}")
-print(f"  starting from '.'    : {generate('.')}")
+odd_starts = [vocab[len(vocab) // 2], vocab[-2], vocab[-1]]
+for word in odd_starts:
+    print(f"  starting from {word!r:11}: {generate(brain, word)}")
 print("  It continues the one sentence it memorised. It can't write")
 print("  anything new because it has never seen anything else.")
 
 
 # =====================================================================
-# THINGS TO TRY  (be a scientist: change one thing, run it, compare!)
+# THINGS TO TRY  (be a scientist: change one SETTING, run it, compare!)
 # =====================================================================
-# 1. Set LEARNING_RATE = 2.0 -> does the loss bounce instead of shrinking?
-# 2. Set LEARNING_RATE = 0.001 -> how slowly does it learn now?
-# 3. Set EPOCHS = 20 -> is the robot ready yet?
-# 4. Set MEMORY_SIZE = 2 -> is a tiny notebook still enough?
-# 5. MEMORY CHALLENGE: change the sentence to
-#       "a cute teddy bear is reading. a sleepy teddy bear is snoring."
+# 1. LEARNING_RATE = 2.0   -> does the loss bounce instead of shrinking?
+# 2. LEARNING_RATE = 0.001 -> how slowly does it learn now?
+# 3. EPOCHS = 20           -> is the robot ready yet?
+# 4. MEMORY_SIZE = 2       -> is a tiny notebook still enough?
+# 5. SEED = 1              -> does a different start change the ending?
+# 6. MEMORY CHALLENGE: set
+#       SENTENCE = "a cute teddy bear is reading. a sleepy teddy bear is snoring."
 #    After "is", the right word is "reading" OR "snoring". Only a robot
 #    that REMEMBERS "cute" or "sleepy" from earlier can get it right.
 #    That is the whole reason the hidden state exists!
